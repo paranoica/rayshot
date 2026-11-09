@@ -259,6 +259,40 @@ function isGreen(c) {
     return c !== null && c[1] > 150 && c[0] < 120 && c[2] < 140;
 }
 
+function describeActor(r, actor) {
+    let a = actor;
+    while (a && !a.get_meta_window)
+        a = a.get_parent();
+    if (a?.get_meta_window) {
+        const win = a.get_meta_window();
+        return r._isOverlay(win) ? 'the overlay' : `window ${win.get_wm_class()}`;
+    }
+    if (actor && actor === r._frozen?.actor)
+        return 'the freeze';
+    return actor ? actor.constructor.name : 'nothing';
+}
+
+function inputState(r, at) {
+    try {
+        const picked = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, at.x, at.y);
+        const seat = defaultSeat(global.stage, Clutter);
+        const focus = typeof global.stage.get_device_actor === 'function' && typeof seat.get_pointer === 'function'
+            ? describeActor(r, global.stage.get_device_actor(seat.get_pointer(), null))
+            : 'not exposed here';
+        const grab = typeof global.stage.get_grab_actor === 'function' ? global.stage.get_grab_actor() : null;
+        const [, , mods] = global.get_pointer();
+        const held = [[Clutter.ModifierType.CONTROL_MASK, 'ctrl'], [Clutter.ModifierType.SHIFT_MASK, 'shift']]
+            .filter(([m]) => mods & m).map(([, n]) => n);
+        const keys = r._overlay?.windows.has(global.display.focus_window) ? 'the overlay' : 'elsewhere';
+        return `at the press: pointer focus ${focus}, a fresh pick ${describeActor(r, picked)}, ` +
+            `grab ${grab ? describeActor(r, grab) : 'none'}, ` +
+            `the freeze ${r._frozen?.actor.reactive ? 'caught' : 'let through'} clicks, ` +
+            `held ${held.join('+') || 'nothing'}, keys went to ${keys}`;
+    } catch (e) {
+        return `input state unavailable: ${e.message}`;
+    }
+}
+
 function redBox(pb) {
     const data = pb.get_pixels();
     const stride = pb.get_rowstride();
@@ -760,6 +794,7 @@ export class Displays {
             const left = out(anchor.x, 'x');
             const top = out(anchor.y, 'y');
             const wrong = pan ? right + pan.x * s : 600 * s;
+            let pressState = 'not recorded';
             sequence([
                 SELECT_SETTLE_MS,
                 () => {},
@@ -768,7 +803,10 @@ export class Displays {
                 () => ctrl(KEY_EQUAL),
                 ...panning,
                 () => move(anchor),
-                () => p.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED),
+                () => {
+                    pressState = inputState(r, anchor);
+                    p.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+                },
                 () => move({x: 400, y: 350}),
                 ...middle ? [() => wheel(Clutter.ButtonState.PRESSED), () => move({x: 450, y: 380})] : [],
                 () => move(to),
@@ -792,7 +830,7 @@ export class Displays {
                 this._d._result(name, ok, ok
                     ? `png ${pb.get_width()}x${pb.get_height()}, right and bottom edges where they were drawn`
                     : `right edge ${hex(edgeAt)}, bottom edge ${hex(bottomAt)}, inside ${hex(inside)}, ` +
-                      `where a wrong edge would be ${hex(elsewhere)}; ${redBox(pb)}`);
+                      `where a wrong edge would be ${hex(elsewhere)}; ${redBox(pb)}; ${pressState}`);
                 next();
             }, fail)), () => fail('enter did not copy')));
         }, fail);
