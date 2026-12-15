@@ -402,6 +402,75 @@ fn monitor_region(name: Option<&str>, rects: &[crate::live::MonitorRect]) -> Opt
     ))
 }
 
+/// Maps `winit` monitor `(position, size)` pairs into the captured frame's pixel space.
+///
+/// On Wayland with per-monitor or fractional scaling, `winit` may report logical/scaled
+/// monitor sizes while `position` and the portal screenshot are in physical pixels.
+/// When the `winit` bounding box doesn't match `(frame_w, frame_h)`, we fit each monitor's
+/// aspect ratio into the space bounded by neighbouring monitors and the frame edges.
+fn infer_monitor_regions(
+    monitors: &[(egui::Pos2, egui::Vec2)],
+    frame_w: f32,
+    frame_h: f32,
+) -> Vec<egui::Rect> {
+    if monitors.is_empty() {
+        return Vec::new();
+    }
+    let mut max_x = 0.0f32;
+    let mut max_y = 0.0f32;
+    for &(pos, size) in monitors {
+        max_x = max_x.max(pos.x + size.x);
+        max_y = max_y.max(pos.y + size.y);
+    }
+    if (max_x - frame_w).abs() <= 2.0 && (max_y - frame_h).abs() <= 2.0 {
+        return monitors
+            .iter()
+            .map(|&(pos, size)| egui::Rect::from_min_size(pos, size))
+            .collect();
+    }
+
+    // Scale logical monitor sizes into the captured frame's pixel space when
+    // Wayland per-monitor or fractional scaling causes winit sizes/positions to diverge.
+    let horizontal = monitors.windows(2).all(|w| (w[0].0.y - w[1].0.y).abs() <= 2.0);
+    let scale = if horizontal {
+        let sum_w: f32 = monitors.iter().map(|m| m.1.x).sum();
+        let max_h = monitors.iter().map(|m| m.1.y).fold(0.0f32, f32::max);
+        (frame_w / sum_w.max(1.0)).min(frame_h / max_h.max(1.0))
+    } else {
+        let max_w = monitors.iter().map(|m| m.1.x).fold(0.0f32, f32::max);
+        let sum_h: f32 = monitors.iter().map(|m| m.1.y).sum();
+        (frame_w / max_w.max(1.0)).min(frame_h / sum_h.max(1.0))
+    };
+
+    let mut order: Vec<usize> = (0..monitors.len()).collect();
+    order.sort_by(|&a, &b| {
+        let (pa, pb) = (monitors[a].0, monitors[b].0);
+        if horizontal {
+            pa.x.total_cmp(&pb.x).then_with(|| pa.y.total_cmp(&pb.y))
+        } else {
+            pa.y.total_cmp(&pb.y).then_with(|| pa.x.total_cmp(&pb.x))
+        }
+    });
+
+    let mut result = vec![egui::Rect::ZERO; monitors.len()];
+    let mut cursor = 0.0f32;
+    for idx in order {
+        let (pos, size) = monitors[idx];
+        let w = (size.x * scale).round().min(frame_w);
+        let h = (size.y * scale).round().min(frame_h);
+        let (x, y) = if horizontal {
+            let y = if pos.y > 0.0 { ((frame_h - h) * 0.5).max(0.0).round() } else { 0.0 };
+            (cursor, y)
+        } else {
+            let x = if pos.x > 0.0 { ((frame_w - w) * 0.5).max(0.0).round() } else { 0.0 };
+            (x, cursor)
+        };
+        result[idx] = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h));
+        cursor += if horizontal { w } else { h };
+    }
+    result
+}
+
 const ZOOM_STEPS: [f32; 6] = [1.0, 1.5, 2.0, 3.0, 4.0, 5.0];
 
 fn step_zoom(current: f32, up: bool) -> f32 {
@@ -1102,16 +1171,30 @@ impl OverlayApp {
             let window = Arc::new(event_loop.create_window(attrs).context("create window")?);
             targets.push((window, egui::Rect::ZERO));
         } else {
-            for monitor in event_loop.available_monitors() {
-                let pos = monitor.position();
-                let size = monitor.size();
+            let monitors: Vec<_> = event_loop.available_monitors().collect();
+            let raw_rects: Vec<_> = monitors
+                .iter()
+                .map(|m| {
+                    let pos = m.position();
+                    let size = m.size();
+                    (
+                        egui::pos2(pos.x as f32, pos.y as f32),
+                        egui::vec2(size.width as f32, size.height as f32),
+                    )
+                })
+                .collect();
+            let (fw, fh) = self.frame_dims().unwrap_or((0, 0));
+            let inferred = if fw > 0 && fh > 0 {
+                infer_monitor_regions(&raw_rects, fw as f32, fh as f32)
+            } else {
+                raw_rects
+                    .iter()
+                    .map(|&(pos, size)| egui::Rect::from_min_size(pos, size))
+                    .collect()
+            };
+            for (monitor, fallback_region) in monitors.into_iter().zip(inferred) {
                 let region = monitor_region(monitor.name().as_deref(), &self.monitor_rects)
-                    .unwrap_or_else(|| {
-                        egui::Rect::from_min_size(
-                            egui::pos2(pos.x as f32, pos.y as f32),
-                            egui::vec2(size.width as f32, size.height as f32),
-                        )
-                    });
+                    .unwrap_or(fallback_region);
                 let attrs = Window::default_attributes()
                     .with_title("rayshot")
                     .with_visible(false)
@@ -1227,6 +1310,22 @@ impl OverlayApp {
         if std::env::var_os("RAYSHOT_WINDOWED").is_some() {
             let region = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(fw, fh));
             for win in &mut self.windows {
+                win.region = region;
+            }
+        } else if self.monitor_rects.is_empty() {
+            let raw_rects: Vec<_> = self
+                .windows
+                .iter()
+                .map(|w| {
+                    let s = w.window.inner_size();
+                    (
+                        w.region.min,
+                        egui::vec2(s.width as f32, s.height as f32),
+                    )
+                })
+                .collect();
+            let inferred = infer_monitor_regions(&raw_rects, fw, fh);
+            for (win, region) in self.windows.iter_mut().zip(inferred) {
                 win.region = region;
             }
         }
@@ -6231,5 +6330,53 @@ mod tests {
         assert_eq!(see_through_alpha(&[Opaque]), None);
         assert_eq!(see_through_alpha(&[Opaque, Inherit, Auto]), None);
         assert_eq!(see_through_alpha(&[]), None);
+    }
+
+    #[test]
+    fn infer_monitor_regions_preserves_unscaled_layout() {
+        let monitors = vec![
+            (egui::pos2(0.0, 0.0), egui::vec2(1920.0, 1080.0)),
+            (egui::pos2(1920.0, 0.0), egui::vec2(1920.0, 1080.0)),
+        ];
+        let regions = super::infer_monitor_regions(&monitors, 3840.0, 1080.0);
+        assert_eq!(
+            regions,
+            vec![
+                egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1920.0, 1080.0)),
+                egui::Rect::from_min_size(egui::pos2(1920.0, 0.0), egui::vec2(1920.0, 1080.0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn infer_monitor_regions_handles_vertical_fractional_scaling() {
+        let monitors = vec![
+            (egui::pos2(660.0, 2880.0), egui::vec2(1920.0, 1200.0)),
+            (egui::pos2(0.0, 0.0), egui::vec2(2560.0, 1440.0)),
+        ];
+        let regions = super::infer_monitor_regions(&monitors, 3840.0, 3960.0);
+        assert_eq!(
+            regions,
+            vec![
+                egui::Rect::from_min_size(egui::pos2(480.0, 2160.0), egui::vec2(2880.0, 1800.0)),
+                egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(3840.0, 2160.0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn infer_monitor_regions_handles_horizontal_scaling() {
+        let monitors = vec![
+            (egui::pos2(0.0, 0.0), egui::vec2(1920.0, 1080.0)),
+            (egui::pos2(3840.0, 0.0), egui::vec2(1920.0, 1080.0)),
+        ];
+        let regions = super::infer_monitor_regions(&monitors, 5760.0, 1620.0);
+        assert_eq!(
+            regions,
+            vec![
+                egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(2880.0, 1620.0)),
+                egui::Rect::from_min_size(egui::pos2(2880.0, 0.0), egui::vec2(2880.0, 1620.0)),
+            ]
+        );
     }
 }
