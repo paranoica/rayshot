@@ -337,8 +337,11 @@ export class Displays {
             next();
         };
         return [...cases.map(kind => next => {
+            this._blind = kind.startsWith('blind-');
             try {
-                if (kind === 'russian')
+                if (this._blind)
+                    this._layoutCase(kind.slice('blind-'.length), next);
+                else if (kind === 'russian')
                     this._russian(next);
                 else if (kind === 'fullscreen')
                     this._fullscreen(next);
@@ -447,7 +450,10 @@ export class Displays {
         waitFor(() => there() && !r._busy && r._server?.ready, () => painted(() => {
             const original = r._frameMonitors;
             this._sent = null;
-            r._frameMonitors = texture => (this._sent = original.call(r, texture));
+            r._frameMonitors = texture => {
+                this._sent = original.call(r, texture);
+                return this._blind ? [] : this._sent;
+            };
             try {
                 r._capture();
             } catch (e) {
@@ -544,7 +550,7 @@ export class Displays {
     }
 
     _layoutCase(kind, next) {
-        const name = `display ${kind}`;
+        const name = `display ${kind}${this._blind ? ' without monitor rects' : ''}`;
         const fail = why => this._fail(name, why, next);
         this._apply(kind, placed => {
             const geoms = monitors();
