@@ -402,6 +402,14 @@ fn monitor_region(name: Option<&str>, rects: &[crate::live::MonitorRect]) -> Opt
     ))
 }
 
+fn texture_fits(width: u32, height: u32, max_side: u32) -> bool {
+    width <= max_side && height <= max_side
+}
+
+fn exit_too_large() -> ! {
+    unsafe { libc::_exit(crate::live::TOO_LARGE_EXIT) }
+}
+
 const ZOOM_STEPS: [f32; 6] = [1.0, 1.5, 2.0, 3.0, 4.0, 5.0];
 
 fn step_zoom(current: f32, up: bool) -> f32 {
@@ -712,6 +720,11 @@ impl ApplicationHandler<UserEvent> for OverlayApp {
         if self.serve {
             reply(&format!("ready {}", crate::live::PROTOCOL_VERSION));
             return;
+        }
+        if let Some((w, h)) = self.frame_size
+            && self.frame_too_large(w, h)
+        {
+            exit_too_large();
         }
         if let Err(e) = self.create_windows(event_loop) {
             eprintln!("[rayshot] failed to create windows: {e:?}");
@@ -1221,7 +1234,36 @@ impl OverlayApp {
         }
     }
 
+    fn texture_limit(&self) -> Option<u32> {
+        let device = self
+            .shared
+            .as_ref()?
+            .device
+            .limits()
+            .max_texture_dimension_2d;
+        let test = std::env::var("RAYSHOT_TEST_MAX_TEXTURE")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok());
+        Some(test.map_or(device, |t| t.min(device)))
+    }
+
+    fn frame_too_large(&self, width: u32, height: u32) -> bool {
+        match self.texture_limit() {
+            Some(max) if !texture_fits(width, height, max) => {
+                eprintln!("[rayshot] frame {width}x{height} exceeds the gpu texture limit {max}");
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn attach_frame(&mut self, event_loop: &ActiveEventLoop, frame: Frame) {
+        if self.frame_too_large(frame.width, frame.height) {
+            if !self.live && !self.serve {
+                crate::anim::restore_detached();
+            }
+            exit_too_large();
+        }
         let attach_started = std::time::Instant::now();
         let frame = Arc::new(frame);
         let (fw, fh) = (frame.width as f32, frame.height as f32);
@@ -3274,6 +3316,9 @@ impl OverlayApp {
             reply(&format!("failed {id}"));
             return;
         }
+        if self.frame_too_large(width, height) {
+            exit_too_large();
+        }
         let started = std::time::Instant::now();
         self.session = Some(id);
         self.apply_prefs(crate::prefs::load());
@@ -4595,6 +4640,7 @@ mod tests {
     use super::reconfigure_after_suboptimal;
     use super::see_through_alpha;
     use super::surface_needs_configure;
+    use super::texture_fits;
 
     use super::{
         Frame, PALETTE, WIDTH_RANGE, counter_radius, hex, palette_color, pixel_color,
@@ -6240,5 +6286,15 @@ mod tests {
         assert_eq!(see_through_alpha(&[Opaque]), None);
         assert_eq!(see_through_alpha(&[Opaque, Inherit, Auto]), None);
         assert_eq!(see_through_alpha(&[]), None);
+    }
+
+    #[test]
+    fn texture_fits_up_to_the_limit_on_each_side() {
+        assert!(texture_fits(8192, 8192, 8192));
+        assert!(texture_fits(1, 1, 8192));
+        assert!(!texture_fits(8193, 1080, 8192));
+        assert!(!texture_fits(1920, 8193, 8192));
+        assert!(!texture_fits(11520, 4320, 8192));
+        assert!(texture_fits(11520, 4320, 16384));
     }
 }

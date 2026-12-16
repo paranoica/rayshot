@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 pub const PROTOCOL_VERSION: u32 = 2;
+pub const TOO_LARGE_EXIT: i32 = 4;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MonitorRect {

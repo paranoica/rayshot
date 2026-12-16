@@ -18,6 +18,7 @@ import {frameMonitors, pickClickPoint} from './geometry.js';
 const ARM_TIMEOUT_MS = 5000;
 const DRAG_WATCH_MS = 50;
 const PROTOCOL_MISMATCH_EXIT = 3;
+const TOO_LARGE_EXIT = 4;
 const UPDATED_TEXT = 'rayshot was updated. Log out and back in to finish the update.';
 const BINARY_OLD_TEXT = 'The rayshot program is older than its GNOME extension. Update rayshot.';
 const SPARE_FAILED_TEXT = 'rayshot keeps failing to prepare its overlay, so captures open slower. ' +
@@ -238,6 +239,11 @@ export default class RayshotExtension extends Extension {
         return resolveBin(GLib.getenv('RAYSHOT_BIN'), this._settings.get_string('binary'),
             GLib.find_program_in_path('rayshot'),
             path => GLib.file_test(path, GLib.FileTest.IS_EXECUTABLE));
+    }
+
+    _notifyTooLarge(texture) {
+        Main.notify('rayshot', `The screen is ${texture.get_width()}×${texture.get_height()} pixels, ` +
+            'more than the graphics card can hold in one image, so rayshot cannot capture it.');
     }
 
     _notifyOnce(key, body) {
@@ -486,7 +492,9 @@ export default class RayshotExtension extends Extension {
         this._dying?.delete(server);
         if (server.ready && GLib.get_monotonic_time() - server.startedAt > STABLE_SERVER_MS * 1000)
             this._serverFailures = 0;
-        if (server.showSent && server.proc.get_if_exited() && server.proc.get_exit_status() === 0)
+        const exited = server.proc.get_if_exited();
+        const tooLarge = exited && server.proc.get_exit_status() === TOO_LARGE_EXIT;
+        if (server.showSent && exited && (server.proc.get_exit_status() === 0 || tooLarge))
             server.served = true;
         const current = this._server === server && epoch === this._epoch;
         if (current) {
@@ -497,6 +505,8 @@ export default class RayshotExtension extends Extension {
         }
         const overlay = this._overlay;
         if (overlay?.server === server) {
+            if (tooLarge && server.showSent)
+                this._notifyTooLarge(overlay.texture);
             if (!overlay.shown && !overlay.closed && !server.served && this._frozen)
                 this._retryOneShot(overlay);
             else
@@ -889,6 +899,8 @@ export default class RayshotExtension extends Extension {
         proc.wait_async(null, () => {
             if (proc.get_if_exited() && proc.get_exit_status() === PROTOCOL_MISMATCH_EXIT)
                 this._notifyOnce('mismatch', 'rayshot and its GNOME extension do not match. Update rayshot, then log out and back in.');
+            else if (proc.get_if_exited() && proc.get_exit_status() === TOO_LARGE_EXIT)
+                this._notifyTooLarge(texture);
             this._settleOverlay(overlay);
         });
     }
