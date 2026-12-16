@@ -406,6 +406,24 @@ fn texture_fits(width: u32, height: u32, max_side: u32) -> bool {
     width <= max_side && height <= max_side
 }
 
+fn frame_regions(logical: &[egui::Rect], frame_w: f32, frame_h: f32) -> Option<Vec<egui::Rect>> {
+    let bbox = logical.iter().copied().reduce(|a, b| a.union(b))?;
+    if bbox.width() <= 0.0 || bbox.height() <= 0.0 {
+        return None;
+    }
+    let k = egui::vec2(frame_w / bbox.width(), frame_h / bbox.height());
+    if (k.y - k.x).abs() > k.x * 0.02 {
+        return None;
+    }
+    let map = |p: egui::Pos2| ((p - bbox.min) * k).round().to_pos2();
+    Some(
+        logical
+            .iter()
+            .map(|r| egui::Rect::from_min_max(map(r.min), map(r.max)))
+            .collect(),
+    )
+}
+
 fn exit_too_large() -> ! {
     unsafe { libc::_exit(crate::live::TOO_LARGE_EXIT) }
 }
@@ -698,6 +716,8 @@ struct WindowState {
     frame_texture_id: Option<egui::TextureId>,
     blur_texture_id: Option<egui::TextureId>,
     region: egui::Rect,
+    logical_origin: Option<egui::Pos2>,
+    region_guessed: bool,
     configured: bool,
     suboptimal_reconfigured: bool,
     frames: u64,
@@ -1047,6 +1067,7 @@ impl ApplicationHandler<UserEvent> for OverlayApp {
                         win.window.request_redraw();
                     }
                 }
+                self.refit_regions();
             }
             WindowEvent::RedrawRequested => {
                 if let Err(e) = self.render_window(idx) {
@@ -1109,7 +1130,11 @@ impl OverlayApp {
         let started = std::time::Instant::now();
         let windowed = std::env::var_os("RAYSHOT_WINDOWED").is_some();
 
-        let mut targets: Vec<(Arc<Window>, egui::Rect)> = Vec::new();
+        let wayland = {
+            use winit::platform::wayland::ActiveEventLoopExtWayland;
+            event_loop.is_wayland()
+        };
+        let mut targets: Vec<(Arc<Window>, egui::Rect, Option<egui::Pos2>, bool)> = Vec::new();
         if windowed {
             let attrs = Window::default_attributes()
                 .with_title("rayshot")
@@ -1117,18 +1142,21 @@ impl OverlayApp {
                 .with_window_level(winit::window::WindowLevel::AlwaysOnTop)
                 .with_inner_size(winit::dpi::LogicalSize::new(1600.0, 900.0));
             let window = Arc::new(event_loop.create_window(attrs).context("create window")?);
-            targets.push((window, egui::Rect::ZERO));
+            targets.push((window, egui::Rect::ZERO, None, false));
         } else {
             for monitor in event_loop.available_monitors() {
                 let pos = monitor.position();
                 let size = monitor.size();
-                let region = monitor_region(monitor.name().as_deref(), &self.monitor_rects)
-                    .unwrap_or_else(|| {
-                        egui::Rect::from_min_size(
-                            egui::pos2(pos.x as f32, pos.y as f32),
-                            egui::vec2(size.width as f32, size.height as f32),
-                        )
-                    });
+                let scale = monitor.scale_factor() as f32;
+                let logical_origin = egui::pos2(pos.x as f32 / scale, pos.y as f32 / scale);
+                let known = monitor_region(monitor.name().as_deref(), &self.monitor_rects);
+                let guessed = known.is_none() && wayland;
+                let region = known.unwrap_or_else(|| {
+                    egui::Rect::from_min_size(
+                        egui::pos2(pos.x as f32, pos.y as f32),
+                        egui::vec2(size.width as f32, size.height as f32),
+                    )
+                });
                 let attrs = Window::default_attributes()
                     .with_title("rayshot")
                     .with_visible(false)
@@ -1136,7 +1164,7 @@ impl OverlayApp {
                     .with_decorations(false)
                     .with_fullscreen(Some(Fullscreen::Borderless(Some(monitor))));
                 let window = Arc::new(event_loop.create_window(attrs).context("create window")?);
-                targets.push((window, region));
+                targets.push((window, region, Some(logical_origin), guessed));
             }
         }
         if targets.is_empty() {
@@ -1146,7 +1174,7 @@ impl OverlayApp {
         let shared = self.shared.as_ref().context("device not initialized")?;
         let mut windows = Vec::with_capacity(targets.len());
         let mut see_through = self.live;
-        for (window, region) in targets {
+        for (window, region, logical_origin, region_guessed) in targets {
             let surface = shared
                 .instance
                 .create_surface(window.clone())
@@ -1194,6 +1222,8 @@ impl OverlayApp {
                 frame_texture_id: None,
                 blur_texture_id: None,
                 region,
+                logical_origin,
+                region_guessed,
                 configured: false,
                 suboptimal_reconfigured: false,
                 frames: 0,
@@ -1203,6 +1233,7 @@ impl OverlayApp {
             });
         }
         self.windows = windows;
+        self.refit_regions();
         self.see_through = see_through;
         eprintln!("[rayshot] windows created: {:?}", started.elapsed());
         Ok(())
@@ -1231,6 +1262,43 @@ impl OverlayApp {
         for win in &self.windows {
             win.window.set_visible(true);
             win.window.request_redraw();
+        }
+    }
+
+    fn refit_regions(&mut self) {
+        if !self.windows.iter().any(|w| w.region_guessed)
+            || !self.windows.iter().all(|w| w.configured)
+        {
+            return;
+        }
+        let Some((fw, fh)) = self.frame_dims() else {
+            return;
+        };
+        let logical: Option<Vec<egui::Rect>> = self
+            .windows
+            .iter()
+            .map(|w| {
+                let origin = w.logical_origin?;
+                let size = w.window.inner_size();
+                let scale = w.window.scale_factor() as f32;
+                Some(egui::Rect::from_min_size(
+                    origin,
+                    egui::vec2(
+                        (size.width as f32 / scale).round(),
+                        (size.height as f32 / scale).round(),
+                    ),
+                ))
+            })
+            .collect();
+        let Some(regions) = logical.and_then(|l| frame_regions(&l, fw as f32, fh as f32)) else {
+            return;
+        };
+        for (i, (win, region)) in self.windows.iter_mut().zip(regions).enumerate() {
+            if win.region_guessed && win.region != region {
+                eprintln!("[rayshot] window {i} region {region:?} from its size");
+                win.region = region;
+                win.window.request_redraw();
+            }
         }
     }
 
@@ -1269,6 +1337,7 @@ impl OverlayApp {
         let (fw, fh) = (frame.width as f32, frame.height as f32);
         self.frame = Some(frame.clone());
         self.restore_selection(fw, fh);
+        self.refit_regions();
 
         if std::env::var_os("RAYSHOT_WINDOWED").is_some() {
             let region = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(fw, fh));
@@ -4637,6 +4706,7 @@ fn parse_crop(spec: &str) -> Option<egui::Rect> {
 
 #[cfg(test)]
 mod tests {
+    use super::frame_regions;
     use super::reconfigure_after_suboptimal;
     use super::see_through_alpha;
     use super::surface_needs_configure;
@@ -6296,5 +6366,98 @@ mod tests {
         assert!(!texture_fits(1920, 8193, 8192));
         assert!(!texture_fits(11520, 4320, 8192));
         assert!(texture_fits(11520, 4320, 16384));
+    }
+
+    fn lrect(x: f32, y: f32, w: f32, h: f32) -> egui::Rect {
+        egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
+    }
+
+    #[test]
+    fn monitors_at_different_scales_land_where_the_frame_has_them() {
+        let logical = [
+            lrect(0.0, 0.0, 960.0, 540.0),
+            lrect(960.0, 0.0, 1920.0, 1080.0),
+        ];
+        assert_eq!(
+            frame_regions(&logical, 5760.0, 2160.0),
+            Some(vec![
+                lrect(0.0, 0.0, 1920.0, 1080.0),
+                lrect(1920.0, 0.0, 3840.0, 2160.0)
+            ])
+        );
+    }
+
+    #[test]
+    fn a_fractional_scale_maps_logical_pixels_to_frame_pixels() {
+        let logical = [
+            lrect(0.0, 0.0, 1280.0, 720.0),
+            lrect(1280.0, 0.0, 1280.0, 720.0),
+        ];
+        assert_eq!(
+            frame_regions(&logical, 3840.0, 1080.0),
+            Some(vec![
+                lrect(0.0, 0.0, 1920.0, 1080.0),
+                lrect(1920.0, 0.0, 1920.0, 1080.0)
+            ])
+        );
+    }
+
+    #[test]
+    fn an_offset_layout_starts_at_the_frame_corner() {
+        let logical = [
+            lrect(-1920.0, 200.0, 1920.0, 1080.0),
+            lrect(0.0, 0.0, 2560.0, 1440.0),
+        ];
+        assert_eq!(
+            frame_regions(&logical, 4480.0, 1440.0),
+            Some(vec![
+                lrect(0.0, 200.0, 1920.0, 1080.0),
+                lrect(1920.0, 0.0, 2560.0, 1440.0)
+            ])
+        );
+    }
+
+    #[test]
+    fn a_portrait_monitor_keeps_its_rotated_shape() {
+        let logical = [
+            lrect(0.0, 0.0, 1920.0, 1080.0),
+            lrect(1920.0, 0.0, 1080.0, 1920.0),
+        ];
+        assert_eq!(
+            frame_regions(&logical, 3000.0, 1920.0),
+            Some(vec![
+                lrect(0.0, 0.0, 1920.0, 1080.0),
+                lrect(1920.0, 0.0, 1080.0, 1920.0)
+            ])
+        );
+    }
+
+    #[test]
+    fn a_rounded_logical_width_does_not_cost_the_last_frame_row() {
+        let logical = [
+            lrect(0.0, 0.0, 1707.0, 960.0),
+            lrect(0.0, 960.0, 1707.0, 960.0),
+        ];
+        assert_eq!(
+            frame_regions(&logical, 2560.0, 2880.0),
+            Some(vec![
+                lrect(0.0, 0.0, 2560.0, 1440.0),
+                lrect(0.0, 1440.0, 2560.0, 1440.0)
+            ])
+        );
+    }
+
+    #[test]
+    fn sizes_that_disagree_with_the_frame_are_left_alone() {
+        let logical = [
+            lrect(0.0, 0.0, 1280.0, 720.0),
+            lrect(1280.0, 0.0, 1280.0, 720.0),
+        ];
+        assert_eq!(frame_regions(&logical, 3840.0, 500.0), None);
+        assert_eq!(frame_regions(&[], 3840.0, 1080.0), None);
+        assert_eq!(
+            frame_regions(&[lrect(0.0, 0.0, 0.0, 720.0)], 3840.0, 1080.0),
+            None
+        );
     }
 }
