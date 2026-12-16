@@ -129,11 +129,21 @@ fn recognize(png: &Path) -> Result<Recognized> {
 }
 
 fn read_text(image: &Path, langs: &str, dpi: &str) -> Result<String> {
+    read_text_with(std::process::Command::new("tesseract"), image, langs, dpi)
+}
+
+fn read_text_with(
+    mut tesseract: std::process::Command,
+    image: &Path,
+    langs: &str,
+    dpi: &str,
+) -> Result<String> {
     use std::io::Read;
-    let mut child = std::process::Command::new("tesseract")
+    let mut child = tesseract
         .arg(image)
         .arg("stdout")
         .args(["-l", langs])
+        .args(["--oem", "1"])
         .args(["--dpi", dpi])
         .args(["-c", "preserve_interword_spaces=1"])
         .stdin(std::process::Stdio::null())
@@ -233,6 +243,27 @@ pub fn run(png: &Path, print: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fake(script: &str) -> std::process::Command {
+        let mut c = std::process::Command::new("sh");
+        c.args(["-c", script, "tesseract"]);
+        c
+    }
+
+    #[test]
+    fn tesseract_is_asked_for_the_lstm_engine_only() {
+        let out = read_text_with(fake("echo \"$@\""), Path::new("a.png"), "eng", "288").unwrap();
+        let args: Vec<&str> = out.split_whitespace().collect();
+        let at = args.iter().position(|a| *a == "--oem");
+        assert_eq!(at.and_then(|i| args.get(i + 1)), Some(&"1"), "{out}");
+    }
+
+    #[test]
+    fn a_tesseract_failure_is_reported_with_its_last_line() {
+        let script = "echo 'warming up' >&2; echo 'no language data' >&2; exit 1";
+        let err = read_text_with(fake(script), Path::new("a.png"), "eng", "288").unwrap_err();
+        assert!(format!("{err:#}").contains("no language data"), "{err:#}");
+    }
 
     #[test]
     fn only_our_own_scratch_files_are_deleted() {
