@@ -20,7 +20,7 @@ build() {
 build -q >/dev/null || build --progress=plain
 docker run --rm ${RAYSHOT_CONTAINER_CPUS:+--cpus "$RAYSHOT_CONTAINER_CPUS"} -v "$REPO:/src:ro" -v "$BIN:/opt/rayshot:ro" \
     -e RAYSHOT_SOAK_BIN=/opt/rayshot -e SHELL_RSS_LIMIT_KB=262144 \
-    -e RAYSHOT_SOAK_DEBUG -e RAYSHOT_SOAK_CASES -e RAYSHOT_SOAK_MONITORS \
+    -e RAYSHOT_SOAK_DEBUG -e RAYSHOT_SOAK_CASES -e RAYSHOT_SOAK_MONITORS -e RAYSHOT_TEST_MAX_TEXTURE \
     "$IMAGE" sh -c '
         version=$(gnome-shell --version)
         echo "$version"

@@ -376,6 +376,8 @@ export class Displays {
                     this._textKey(kind === 'text-enter' ? Clutter.KEY_Return : Clutter.KEY_Escape, next);
                 else if (kind === 'spam')
                     this._spam(next);
+                else if (kind === 'too-large')
+                    this._tooLarge(next);
                 else
                     this._layoutCase(kind, next);
             } catch (e) {
@@ -457,11 +459,17 @@ export class Displays {
             waitFor(() => r._overlay?.shown && r._overlay.framePath &&
                 r._overlay.windows.has(global.display.focus_window), () => {
                 r._frameMonitors = original;
-                paceFrames(r._overlay);
+                const overlay = r._overlay;
+                paceFrames(overlay);
                 sequence([
                     () => this._point({x: at.x + 1, y: at.y}),
                     () => this._point(at),
-                ], () => then(r._overlay));
+                ], () => {
+                    if (r._overlay === overlay)
+                        then(overlay);
+                    else
+                        fail('the overlay went away right after it showed');
+                });
             }, () => {
                 r._frameMonitors = original;
                 fail(`the overlay did not show in ${Math.round((GLib.get_monotonic_time() - asked) / 1000)} ms`);
@@ -598,6 +606,58 @@ export class Displays {
             };
             onMonitor(0);
         }, fail);
+    }
+
+    _tooLarge(next) {
+        const name = 'a frame over the gpu texture limit';
+        const fail = why => this._fail(name, why, next);
+        const r = this._r();
+        waitFor(() => !r._busy && r._server?.ready, () => {
+            const notify = r._notifyTooLarge;
+            const launch = r._launch;
+            const notices = [];
+            let launches = 0;
+            let shown = false;
+            r._notifyTooLarge = texture => {
+                notices.push(`${texture.get_width()}x${texture.get_height()}`);
+                notify.call(r, texture);
+            };
+            r._launch = (...args) => {
+                launches++;
+                launch.apply(r, args);
+            };
+            const restore = () => {
+                r._notifyTooLarge = notify;
+                r._launch = launch;
+            };
+            const failures = r._serverFailures;
+            const want = `${global.stage.width}x${global.stage.height}`;
+            try {
+                r._capture();
+            } catch (e) {
+                restore();
+                fail(`the capture threw: ${e.message}`);
+                return;
+            }
+            const state = () => `notices [${notices.join(' ')}], one-shot launches ${launches}, ` +
+                `overlay ${shown ? 'showed' : 'never showed'}, server failures ${failures} -> ${r._serverFailures}`;
+            waitFor(() => {
+                shown ||= Boolean(r._overlay?.shown);
+                return notices.length > 0 && !r._busy && !r._frozen && r._server?.ready;
+            }, () => {
+                restore();
+                if (notices.length !== 1 || notices[0] !== want || launches !== 0 || shown ||
+                    r._serverFailures !== failures) {
+                    fail(`want one notice for ${want}, no one-shot, no overlay, no new failure; got ${state()}`);
+                    return;
+                }
+                this._d._result(name, true, `refused ${want} with a notice, spare back up`);
+                next();
+            }, () => {
+                restore();
+                fail(`did not settle in time: ${state()}, busy ${r._busy}, frozen ${Boolean(r._frozen)}`);
+            }, SHOW_WAIT_MS);
+        }, () => fail('no warm spare in time'));
     }
 
     _seam(geoms) {
