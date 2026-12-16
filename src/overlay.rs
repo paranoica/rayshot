@@ -1071,6 +1071,10 @@ impl OverlayApp {
             .rt
             .block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("rayshot device"),
+                required_limits: wgpu::Limits {
+                    max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d,
+                    ..wgpu::Limits::default()
+                },
                 ..Default::default()
             }))
             .context("failed to request GPU device")?;
@@ -1284,7 +1288,12 @@ impl OverlayApp {
             win.window.set_visible(true);
             win.window.request_redraw();
         }
-        eprintln!("[rayshot] attach frame: {:?}", attach_started.elapsed());
+        eprintln!(
+            "[rayshot] attach frame {}x{}: {:?}",
+            frame.width,
+            frame.height,
+            attach_started.elapsed()
+        );
     }
 
     fn seed_test_env(&mut self, event_loop: &ActiveEventLoop, frame: &Frame) {
