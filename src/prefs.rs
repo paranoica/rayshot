@@ -28,8 +28,34 @@ impl Button {
 }
 
 pub const RECENT_MAX: usize = 5;
+pub const BORDER_WIDTH_RANGE: (f32, f32) = (1.0, 8.0);
+pub const DEFAULT_BORDER_WIDTH: f32 = 1.5;
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Border {
+    #[default]
+    Dashed,
+    Solid,
+}
+
+impl Border {
+    pub fn name(self) -> &'static str {
+        match self {
+            Border::Dashed => "dashed",
+            Border::Solid => "solid",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Border> {
+        match name {
+            "dashed" => Some(Border::Dashed),
+            "solid" => Some(Border::Solid),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Prefs {
     pub hidden: Vec<Tool>,
     pub hidden_buttons: Vec<Button>,
@@ -37,6 +63,27 @@ pub struct Prefs {
     pub width: Option<f32>,
     pub recent: Vec<egui::Color32>,
     pub keys: crate::keys::Bindings,
+    pub remember_selection: bool,
+    pub border: Border,
+    pub border_width: f32,
+    pub border_color: egui::Color32,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            hidden: Vec::new(),
+            hidden_buttons: Vec::new(),
+            color: None,
+            width: None,
+            recent: Vec::new(),
+            keys: crate::keys::Bindings::default(),
+            remember_selection: true,
+            border: Border::Dashed,
+            border_width: DEFAULT_BORDER_WIDTH,
+            border_color: egui::Color32::WHITE,
+        }
+    }
 }
 
 pub fn push_recent(
@@ -97,6 +144,29 @@ pub fn parse(text: &str) -> Prefs {
                     .filter(|w| w.is_finite())
                     .map(|w| w.clamp(WIDTH_RANGE.0, WIDTH_RANGE.1));
             }
+            "remember-selection" => {
+                prefs.remember_selection = !matches!(value, "0" | "false" | "off" | "no");
+            }
+            "border" => {
+                if let Some(border) = Border::from_name(value) {
+                    prefs.border = border;
+                }
+            }
+            "border-width" => {
+                if let Some(width) = value
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|w| w.is_finite())
+                    .map(|w| w.clamp(BORDER_WIDTH_RANGE.0, BORDER_WIDTH_RANGE.1))
+                {
+                    prefs.border_width = width;
+                }
+            }
+            "border-color" => {
+                if let Some(color) = parse_color(value) {
+                    prefs.border_color = color;
+                }
+            }
             _ => {}
         }
     }
@@ -134,6 +204,18 @@ pub fn render(prefs: &Prefs) -> String {
     let keys = prefs.keys.to_pref();
     if !keys.is_empty() {
         out += &format!("keys = {keys}\n");
+    }
+    if !prefs.remember_selection {
+        out += "remember-selection = false\n";
+    }
+    if prefs.border != Border::Dashed {
+        out += &format!("border = {}\n", prefs.border.name());
+    }
+    if (prefs.border_width - DEFAULT_BORDER_WIDTH).abs() > f32::EPSILON {
+        out += &format!("border-width = {}\n", prefs.border_width);
+    }
+    if prefs.border_color != egui::Color32::WHITE {
+        out += &format!("border-color = {}\n", hex(prefs.border_color));
     }
     out
 }
@@ -183,6 +265,10 @@ mod tests {
             width: Some(7.0),
             recent: vec![Color32::from_rgb(1, 2, 3), Color32::from_rgb(250, 100, 0)],
             keys: crate::keys::Bindings::from_pref("pen:Q save:Ctrl+K"),
+            remember_selection: false,
+            border: Border::Solid,
+            border_width: 3.0,
+            border_color: Color32::from_rgb(255, 60, 60),
         };
         assert_eq!(parse(&render(&prefs)), prefs);
     }
@@ -258,6 +344,39 @@ mod tests {
     #[test]
     fn an_empty_or_missing_file_gives_defaults() {
         assert_eq!(parse(""), Prefs::default());
+        assert!(Prefs::default().remember_selection);
+        assert_eq!(Prefs::default().border, Border::Dashed);
+    }
+
+    #[test]
+    fn selection_prefs_round_trip_and_ignore_garbage() {
+        let prefs = parse(
+            "remember-selection = false\nborder = solid\nborder-width = 3\nborder-color = #FF3C3C\n",
+        );
+        assert!(!prefs.remember_selection);
+        assert_eq!(prefs.border, Border::Solid);
+        assert_eq!(prefs.border_width, 3.0);
+        assert_eq!(prefs.border_color, Color32::from_rgb(255, 60, 60));
+        assert_eq!(parse(&render(&prefs)), prefs);
+
+        let garbage = parse(
+            "remember-selection = maybe\nborder = dotted\nborder-width = wide\nborder-color = red\n",
+        );
+        assert!(garbage.remember_selection);
+        assert_eq!(garbage.border, Border::Dashed);
+        assert_eq!(garbage.border_width, DEFAULT_BORDER_WIDTH);
+        assert_eq!(garbage.border_color, Color32::WHITE);
+
+        assert_eq!(
+            parse("border-width = 99\n").border_width,
+            BORDER_WIDTH_RANGE.1
+        );
+        assert_eq!(
+            parse("border-width = 0\n").border_width,
+            BORDER_WIDTH_RANGE.0
+        );
+        assert!(!render(&Prefs::default()).contains("remember-selection"));
+        assert!(!render(&Prefs::default()).contains("border"));
     }
 
     #[test]

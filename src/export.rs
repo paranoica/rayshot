@@ -24,7 +24,14 @@ fn last_selection_path() -> PathBuf {
 }
 
 fn remember_selection() -> bool {
-    std::env::var_os("RAYSHOT_NO_REMEMBER_SELECTION").is_none()
+    remember_selection_from(
+        std::env::var_os("RAYSHOT_NO_REMEMBER_SELECTION").is_some(),
+        crate::prefs::load().remember_selection,
+    )
+}
+
+fn remember_selection_from(env_disables: bool, pref: bool) -> bool {
+    !env_disables && pref
 }
 
 pub fn save_last_selection(x: f32, y: f32, w: f32, h: f32) {
@@ -597,6 +604,14 @@ mod tests {
     fn temp_file() -> PathBuf {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         std::env::temp_dir().join(format!("rayshot-sel-test-{}-{n}", std::process::id()))
+    }
+
+    #[test]
+    fn env_or_pref_can_disable_remembering() {
+        assert!(remember_selection_from(false, true));
+        assert!(!remember_selection_from(true, true));
+        assert!(!remember_selection_from(false, false));
+        assert!(!remember_selection_from(true, false));
     }
 
     #[test]

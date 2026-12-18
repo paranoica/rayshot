@@ -230,6 +230,11 @@ struct OverlayApp {
     hidden_buttons: Vec<crate::prefs::Button>,
     recent: Vec<egui::Color32>,
     bindings: crate::keys::Bindings,
+    remember_selection: bool,
+    border: crate::prefs::Border,
+    border_width: f32,
+    border_color: egui::Color32,
+    border_hex: String,
     zoom: f32,
     pan_drag: bool,
     pan_start: (egui::Vec2, egui::Vec2, egui::Pos2),
@@ -244,7 +249,9 @@ struct OverlayApp {
     rebind_note: Option<RebindNote>,
     show_settings: bool,
     show_colours: bool,
+    show_border_colours: bool,
     picker_hsv: Hsv,
+    border_hsv: Hsv,
     hex_text: String,
     scroll_acc: f32,
     toast: Option<(String, std::time::Instant)>,
@@ -288,6 +295,11 @@ impl OverlayApp {
             hidden_buttons: prefs.hidden_buttons,
             recent: prefs.recent,
             bindings: prefs.keys,
+            remember_selection: prefs.remember_selection,
+            border: prefs.border,
+            border_width: prefs.border_width,
+            border_color: prefs.border_color,
+            border_hex: hex(prefs.border_color),
             zoom: 1.0,
             pan_drag: false,
             pan_start: (egui::Vec2::ZERO, egui::Vec2::ZERO, egui::Pos2::ZERO),
@@ -302,7 +314,9 @@ impl OverlayApp {
             rebind_note: None,
             show_settings: false,
             show_colours: false,
+            show_border_colours: false,
             picker_hsv: Hsv::of(egui::Color32::RED),
+            border_hsv: Hsv::of(prefs.border_color),
             hex_text: String::new(),
             draft: None,
             draft_start: None,
@@ -339,6 +353,31 @@ fn hit_handle(s: egui::Rect, p: egui::Pos2, radius: f32) -> Option<usize> {
 }
 
 const GRIP_REACH: f32 = 9.0;
+
+fn paint_selection_border(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    style: crate::prefs::Border,
+    width: f32,
+    color: egui::Color32,
+) {
+    let corners = [
+        rect.left_top(),
+        rect.right_top(),
+        rect.right_bottom(),
+        rect.left_bottom(),
+        rect.left_top(),
+    ];
+    let stroke = egui::Stroke::new(width, color);
+    match style {
+        crate::prefs::Border::Dashed => {
+            painter.extend(egui::Shape::dashed_line(&corners, stroke, 6.0, 4.0));
+        }
+        crate::prefs::Border::Solid => {
+            painter.rect_stroke(rect, 0, stroke, egui::StrokeKind::Middle);
+        }
+    }
+}
 
 fn selection_outline(
     shape: &crate::scene::Shape,
@@ -1611,6 +1650,11 @@ impl OverlayApp {
         let mut scroll_acc = self.scroll_acc;
         let mut hidden = self.hidden.clone();
         let mut hidden_buttons = self.hidden_buttons.clone();
+        let mut remember_selection = self.remember_selection;
+        let mut border = self.border;
+        let mut border_width = self.border_width;
+        let mut border_color = self.border_color;
+        let mut border_hex = self.border_hex.clone();
         let zoom = self.zoom;
         let frame_dims = self.frame_dims().unwrap_or((u32::MAX, u32::MAX));
         let mut bindings = self.bindings.clone();
@@ -1618,7 +1662,9 @@ impl OverlayApp {
         let mut rebind_note = self.rebind_note.clone();
         let mut show_settings = self.show_settings;
         let mut show_colours = self.show_colours;
+        let mut show_border_colours = self.show_border_colours;
         let mut picker_hsv = self.picker_hsv;
+        let mut border_hsv = self.border_hsv;
         let mut hex_text = self.hex_text.clone();
         let recent = self.recent.clone();
         let mut picked: Option<egui::Color32> = None;
@@ -2190,19 +2236,7 @@ impl OverlayApp {
             let dim = egui::Color32::from_black_alpha(dim_alpha);
 
             let chrome = |p: &egui::Painter, s_true: egui::Rect| {
-                let corners = [
-                    s_true.left_top(),
-                    s_true.right_top(),
-                    s_true.right_bottom(),
-                    s_true.left_bottom(),
-                    s_true.left_top(),
-                ];
-                p.extend(egui::Shape::dashed_line(
-                    &corners,
-                    egui::Stroke::new(1.5f32, egui::Color32::WHITE),
-                    6.0,
-                    4.0,
-                ));
+                paint_selection_border(p, s_true, border, border_width, border_color);
                 let hsz = 7.0;
                 for c in [
                     s_true.left_top(),
@@ -2652,6 +2686,7 @@ impl OverlayApp {
                                     if r.clicked() {
                                         show_colours = !show_colours;
                                         show_settings = false;
+                                        show_border_colours = false;
                                     }
                                 });
                             });
@@ -2689,6 +2724,9 @@ impl OverlayApp {
                                     {
                                         show_settings = !show_settings;
                                         show_colours = false;
+                                        if !show_settings {
+                                            show_border_colours = false;
+                                        }
                                     }
                                     if tool_button(ui, p::X, false)
                                         .on_hover_text("Cancel (Esc)")
@@ -2737,8 +2775,9 @@ impl OverlayApp {
                     if show_settings {
                         let settings_id = egui::Id::new("rayshot-settings");
                         let w = side_width(settings_id, 260.0);
+                        let settings_x = beside(w);
                         egui::Area::new(settings_id)
-                            .fixed_pos(egui::pos2(beside(w), top))
+                            .fixed_pos(egui::pos2(settings_x, top))
                             .constrain(true)
                             .show(ui.ctx(), |ui| {
                                 egui::Frame::popup(ui.style()).show(ui, |ui| {
@@ -2749,9 +2788,39 @@ impl OverlayApp {
                                         &mut bindings,
                                         &mut rebinding,
                                         &mut rebind_note,
+                                        &mut remember_selection,
+                                        &mut border,
+                                        &mut border_width,
+                                        &mut border_color,
+                                        &mut show_border_colours,
                                     );
                                 });
                             });
+                        if show_border_colours {
+                            let colours_id = egui::Id::new("rayshot-border-colours");
+                            let cw = side_width(colours_id, 215.0);
+                            let mut picker_x = settings_x + w + gap;
+                            if picker_x + cw > avail.right() - pad {
+                                picker_x = settings_x - gap - cw;
+                            }
+                            picker_x = picker_x.max(avail.left() + pad);
+                            egui::Area::new(colours_id)
+                                .fixed_pos(egui::pos2(picker_x, top))
+                                .constrain(true)
+                                .show(ui.ctx(), |ui| {
+                                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                                        if colour_panel(
+                                            ui,
+                                            &mut border_color,
+                                            &recent,
+                                            &mut border_hex,
+                                            &mut border_hsv,
+                                        ) {
+                                            show_border_colours = false;
+                                        }
+                                    });
+                                });
+                        }
                     }
                 }
             }
@@ -2803,6 +2872,11 @@ impl OverlayApp {
         self.scroll_acc = scroll_acc;
         self.hidden = hidden;
         self.hidden_buttons = hidden_buttons;
+        self.remember_selection = remember_selection;
+        self.border = border;
+        self.border_width = border_width;
+        self.border_color = border_color;
+        self.border_hex = border_hex;
         if !show_settings {
             rebinding = None;
             rebind_note = None;
@@ -2818,7 +2892,9 @@ impl OverlayApp {
         self.sel_zoom = sel_zoom;
         self.lens_drag = lens_drag;
         self.show_colours = show_colours;
+        self.show_border_colours = show_border_colours;
         self.picker_hsv = picker_hsv;
+        self.border_hsv = border_hsv;
         self.hex_text = hex_text;
         if stroke_width != width_before {
             self.toast = Some((format!("{stroke_width:.0} px"), std::time::Instant::now()));
@@ -3340,6 +3416,10 @@ impl OverlayApp {
                 hidden_buttons: self.hidden_buttons.clone(),
                 recent: self.recent.clone(),
                 keys: self.bindings.clone(),
+                remember_selection: self.remember_selection,
+                border: self.border,
+                border_width: self.border_width,
+                border_color: self.border_color,
             });
         }
         if let Some(sel) = self.selection {
@@ -3365,6 +3445,13 @@ impl OverlayApp {
         self.hidden_buttons = prefs.hidden_buttons;
         self.recent = prefs.recent;
         self.bindings = prefs.keys;
+        self.remember_selection = prefs.remember_selection;
+        self.border = prefs.border;
+        self.border_width = prefs.border_width;
+        self.border_color = prefs.border_color;
+        self.border_hex = hex(prefs.border_color);
+        self.border_hsv = Hsv::of(prefs.border_color);
+        self.show_border_colours = false;
     }
 
     fn wait_colour_copy(&mut self) {
@@ -3815,7 +3902,7 @@ fn pixel_color(frame: &Frame, p: egui::Pos2) -> Option<egui::Color32> {
     Some(egui::Color32::from_rgb(px[0], px[1], px[2]))
 }
 
-use crate::prefs::{Button, WIDTH_RANGE, hex};
+use crate::prefs::{BORDER_WIDTH_RANGE, Button, WIDTH_RANGE, hex};
 const TOAST_FOR: std::time::Duration = std::time::Duration::from_millis(1500);
 
 const SCROLL_STEP: f32 = 30.0;
@@ -4559,6 +4646,11 @@ fn settings_panel(
     bindings: &mut crate::keys::Bindings,
     rebinding: &mut Option<crate::keys::Command>,
     note: &mut Option<RebindNote>,
+    remember_selection: &mut bool,
+    border: &mut crate::prefs::Border,
+    border_width: &mut f32,
+    border_color: &mut egui::Color32,
+    show_border_colours: &mut bool,
 ) {
     use crate::keys::Command;
     use crate::scene::Tool;
@@ -4617,6 +4709,91 @@ fn settings_panel(
             }
         }
     }
+    header(ui, "Selection");
+    let mut forget = !*remember_selection;
+    ui.horizontal(|ui| {
+        settings_cell(ui, SETTINGS_ICON_W, |ui| {
+            ui.label(egui::RichText::new(p::SELECTION).size(16.0));
+        });
+        settings_cell(
+            ui,
+            SETTINGS_LABEL_W + SETTINGS_KEY_W + ui.spacing().item_spacing.x,
+            |ui| {
+                ui.add(egui::Label::new("Don't remember last selection").truncate());
+            },
+        );
+        settings_cell(ui, SETTINGS_TOGGLE_W, |ui| {
+            if toggle(ui, &mut forget, egui::Id::new("rayshot-remember-selection")).changed() {
+                *remember_selection = !forget;
+            }
+        });
+    });
+    let mut solid = *border == crate::prefs::Border::Solid;
+    ui.horizontal(|ui| {
+        settings_cell(ui, SETTINGS_ICON_W, |ui| {
+            ui.label(egui::RichText::new(p::SQUARE).size(16.0));
+        });
+        settings_cell(
+            ui,
+            SETTINGS_LABEL_W + SETTINGS_KEY_W + ui.spacing().item_spacing.x,
+            |ui| {
+                ui.add(egui::Label::new("Solid selection border").truncate());
+            },
+        );
+        settings_cell(ui, SETTINGS_TOGGLE_W, |ui| {
+            if toggle(ui, &mut solid, egui::Id::new("rayshot-solid-border")).changed() {
+                *border = if solid {
+                    crate::prefs::Border::Solid
+                } else {
+                    crate::prefs::Border::Dashed
+                };
+            }
+        });
+    });
+    ui.horizontal(|ui| {
+        settings_cell(ui, SETTINGS_ICON_W, |ui| {
+            ui.label(egui::RichText::new(p::LINE_SEGMENT).size(16.0));
+        });
+        settings_cell(
+            ui,
+            SETTINGS_LABEL_W + SETTINGS_KEY_W + ui.spacing().item_spacing.x,
+            |ui| {
+                ui.add(egui::Label::new("Border thickness").truncate());
+            },
+        );
+        settings_cell(ui, SETTINGS_TOGGLE_W, |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add(
+                    egui::DragValue::new(border_width)
+                        .range(BORDER_WIDTH_RANGE.0..=BORDER_WIDTH_RANGE.1)
+                        .speed(0.1)
+                        .suffix(" px"),
+                );
+            });
+        });
+    });
+    ui.horizontal(|ui| {
+        settings_cell(ui, SETTINGS_ICON_W, |ui| {
+            ui.label(egui::RichText::new(p::PALETTE).size(16.0));
+        });
+        settings_cell(
+            ui,
+            SETTINGS_LABEL_W + SETTINGS_KEY_W + ui.spacing().item_spacing.x,
+            |ui| {
+                ui.add(egui::Label::new("Border colour").truncate());
+            },
+        );
+        settings_cell(ui, SETTINGS_TOGGLE_W, |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if colour_button(ui, *border_color, *show_border_colours)
+                    .on_hover_text("Border colour")
+                    .clicked()
+                {
+                    *show_border_colours = !*show_border_colours;
+                }
+            });
+        });
+    });
     ui.add_space(4.0);
     let open_id = egui::Id::new(SETTINGS_ZOOM_OPEN);
     let mut open = ui
@@ -5201,6 +5378,11 @@ mod tests {
         let mut bindings = Bindings::defaults();
         let mut rebinding = None;
         let mut note = None;
+        let mut remember_selection = true;
+        let mut border = crate::prefs::Border::Dashed;
+        let mut border_width = crate::prefs::DEFAULT_BORDER_WIDTH;
+        let mut border_color = egui::Color32::WHITE;
+        let mut show_border_colours = false;
         let mut frame = |note: &mut Option<super::RebindNote>, bindings: &mut Bindings| {
             let out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 super::settings_panel(
@@ -5210,6 +5392,11 @@ mod tests {
                     bindings,
                     &mut rebinding,
                     note,
+                    &mut remember_selection,
+                    &mut border,
+                    &mut border_width,
+                    &mut border_color,
+                    &mut show_border_colours,
                 );
             });
             let (mut tracks, mut knobs) = (Vec::new(), Vec::new());
@@ -5365,6 +5552,11 @@ mod tests {
                 .unwrap(),
         );
         let mut rebinding = None;
+        let mut remember_selection = true;
+        let mut border = crate::prefs::Border::Dashed;
+        let mut border_width = crate::prefs::DEFAULT_BORDER_WIDTH;
+        let mut border_color = egui::Color32::WHITE;
+        let mut show_border_colours = false;
         let mut note = std::env::var_os("RAYSHOT_SHOT_NOTE").map(|_| super::RebindNote::Conflict {
             target: crate::keys::Command::Tool(crate::scene::Tool::Line),
             chord: crate::keys::Chord::parse("Ctrl+Shift+S").unwrap(),
@@ -5382,6 +5574,11 @@ mod tests {
                             &mut bindings,
                             &mut rebinding,
                             &mut note,
+                            &mut remember_selection,
+                            &mut border,
+                            &mut border_width,
+                            &mut border_color,
+                            &mut show_border_colours,
                         );
                     });
                 });
@@ -5397,6 +5594,11 @@ mod tests {
         let mut bindings = crate::keys::Bindings::defaults();
         let mut rebinding = None;
         let mut note = None;
+        let mut remember_selection = true;
+        let mut border = crate::prefs::Border::Dashed;
+        let mut border_width = crate::prefs::DEFAULT_BORDER_WIDTH;
+        let mut border_color = egui::Color32::WHITE;
+        let mut show_border_colours = false;
         let mut lefts = Vec::new();
         for _ in 0..2 {
             let out = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -5407,6 +5609,11 @@ mod tests {
                     &mut bindings,
                     &mut rebinding,
                     &mut note,
+                    &mut remember_selection,
+                    &mut border,
+                    &mut border_width,
+                    &mut border_color,
+                    &mut show_border_colours,
                 );
             });
             lefts = Vec::new();
@@ -5414,7 +5621,7 @@ mod tests {
                 toggle_lefts(&clipped.shape, &mut lefts);
             }
         }
-        let rows = crate::scene::Tool::ALL.len() + crate::prefs::Button::ALL.len();
+        let rows = crate::scene::Tool::ALL.len() + crate::prefs::Button::ALL.len() + 2;
         assert_eq!(lefts.len(), rows, "one toggle per row");
         let first = lefts[0];
         assert!(
@@ -5433,6 +5640,11 @@ mod tests {
         ctx.data_mut(|d| d.insert_temp(egui::Id::new(super::SETTINGS_ZOOM_OPEN), open));
         let mut hidden = Vec::new();
         let mut hidden_buttons = Vec::new();
+        let mut remember_selection = true;
+        let mut border = crate::prefs::Border::Dashed;
+        let mut border_width = crate::prefs::DEFAULT_BORDER_WIDTH;
+        let mut border_color = egui::Color32::WHITE;
+        let mut show_border_colours = false;
         let mut size = egui::Vec2::ZERO;
         for _ in 0..2 {
             let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -5443,6 +5655,11 @@ mod tests {
                     bindings,
                     rebinding,
                     note,
+                    &mut remember_selection,
+                    &mut border,
+                    &mut border_width,
+                    &mut border_color,
+                    &mut show_border_colours,
                 );
                 size = ui.min_rect().size();
             });
@@ -5490,7 +5707,7 @@ mod tests {
             open.y > base.y,
             "the zoom keys add rows: {open:?} vs {base:?}"
         );
-        assert!(base.y <= 560.0, "{base:?}");
+        assert!(base.y <= 640.0, "{base:?}");
     }
 
     #[test]
@@ -5501,6 +5718,11 @@ mod tests {
         let mut bindings = crate::keys::Bindings::defaults();
         let mut rebinding = None;
         let mut note = None;
+        let mut remember_selection = true;
+        let mut border = crate::prefs::Border::Dashed;
+        let mut border_width = crate::prefs::DEFAULT_BORDER_WIDTH;
+        let mut border_color = egui::Color32::WHITE;
+        let mut show_border_colours = false;
         let mut content = egui::Rect::NOTHING;
         let mut lefts = Vec::new();
         for _ in 0..2 {
@@ -5512,6 +5734,11 @@ mod tests {
                     &mut bindings,
                     &mut rebinding,
                     &mut note,
+                    &mut remember_selection,
+                    &mut border,
+                    &mut border_width,
+                    &mut border_color,
+                    &mut show_border_colours,
                 );
                 content = ui.min_rect();
             });
