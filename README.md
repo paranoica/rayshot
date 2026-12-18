@@ -97,7 +97,9 @@ stays hidden.
 The gear on the toolbar picks which tools and buttons are shown; hidden ones
 keep their keys. Click a key there and press a new one, or turn the mouse wheel
 while holding `Ctrl`, `Shift` or `Alt`; if another command already has it, you
-can swap the two. The wheel on its own stays the line width, and `Esc`, `Enter`,
+can swap the two. The same panel can stop remembering the last selection and
+set the selection border to dashed or solid, with its thickness and colour.
+The wheel on its own stays the line width, and `Esc`, `Enter`,
 `1`–`9`, `Delete`, the arrows, undo, redo and `Ctrl+D` stay fixed. Colour,
 width, keys and that choice are remembered.
 
@@ -117,7 +119,7 @@ to your pictures folder (`XDG_PICTURES_DIR`).
 | `rayshot` | portal mode, for desktops without the extension |
 
 `RAYSHOT_NO_REMEMBER_SELECTION` starts every capture without the previous
-selection; `RAYSHOT_BIN` points the extension at a rayshot binary.
+selection, even if the setting is off; `RAYSHOT_BIN` points the extension at a rayshot binary.
 
 </details>
 
