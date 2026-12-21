@@ -23,12 +23,30 @@ fn last_selection_path() -> PathBuf {
     home.join(".cache/rayshot/last_selection")
 }
 
-fn remember_selection() -> bool {
-    std::env::var_os("RAYSHOT_NO_REMEMBER_SELECTION").is_none()
+pub fn selection_memory_blocked() -> bool {
+    std::env::var_os("RAYSHOT_NO_REMEMBER_SELECTION").is_some()
 }
 
-pub fn save_last_selection(x: f32, y: f32, w: f32, h: f32) {
-    save_last_selection_to(remember_selection(), &last_selection_path(), x, y, w, h);
+pub fn store_last_selection(forget: bool, selection: Option<(f32, f32, f32, f32)>) {
+    store_last_selection_at(
+        forget,
+        !selection_memory_blocked(),
+        &last_selection_path(),
+        selection,
+    );
+}
+
+fn store_last_selection_at(
+    forget: bool,
+    remember: bool,
+    path: &Path,
+    selection: Option<(f32, f32, f32, f32)>,
+) {
+    if forget {
+        let _ = std::fs::remove_file(path);
+    } else if let Some((x, y, w, h)) = selection {
+        save_last_selection_to(remember, path, x, y, w, h);
+    }
 }
 
 fn save_last_selection_to(remember: bool, path: &Path, x: f32, y: f32, w: f32, h: f32) {
@@ -41,8 +59,16 @@ fn save_last_selection_to(remember: bool, path: &Path, x: f32, y: f32, w: f32, h
     let _ = std::fs::write(path, format!("{x},{y},{w},{h}"));
 }
 
-pub fn load_last_selection() -> Option<(f32, f32, f32, f32)> {
-    load_last_selection_from(remember_selection(), &last_selection_path())
+pub fn load_last_selection(forget: bool) -> Option<(f32, f32, f32, f32)> {
+    load_last_selection_at(forget, !selection_memory_blocked(), &last_selection_path())
+}
+
+fn load_last_selection_at(
+    forget: bool,
+    remember: bool,
+    path: &Path,
+) -> Option<(f32, f32, f32, f32)> {
+    load_last_selection_from(!forget && remember, path)
 }
 
 fn load_last_selection_from(remember: bool, path: &Path) -> Option<(f32, f32, f32, f32)> {
@@ -623,6 +649,53 @@ mod tests {
         let path = temp_file();
         save_last_selection_to(false, &path, 10.0, 20.0, 30.0, 40.0);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn turning_memory_off_drops_the_remembered_selection() {
+        let path = temp_file();
+        save_last_selection_to(true, &path, 10.0, 20.0, 30.0, 40.0);
+        store_last_selection_at(true, true, &path, Some((50.0, 60.0, 70.0, 80.0)));
+        assert!(!path.exists());
+        store_last_selection_at(true, true, &path, None);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_forgetting_pref_restores_nothing_even_if_a_selection_was_saved() {
+        let path = temp_file();
+        save_last_selection_to(true, &path, 10.0, 20.0, 30.0, 40.0);
+        assert_eq!(load_last_selection_at(true, true, &path), None);
+        assert_eq!(load_last_selection_at(false, false, &path), None);
+        assert_eq!(
+            load_last_selection_at(false, true, &path),
+            Some((10.0, 20.0, 30.0, 40.0))
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_env_switch_alone_keeps_the_saved_selection_untouched() {
+        let path = temp_file();
+        save_last_selection_to(true, &path, 10.0, 20.0, 30.0, 40.0);
+        store_last_selection_at(false, false, &path, Some((50.0, 60.0, 70.0, 80.0)));
+        assert_eq!(
+            load_last_selection_from(true, &path),
+            Some((10.0, 20.0, 30.0, 40.0))
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_closed_capture_without_a_selection_keeps_the_last_one() {
+        let path = temp_file();
+        store_last_selection_at(false, true, &path, Some((10.0, 20.0, 30.0, 40.0)));
+        store_last_selection_at(false, true, &path, None);
+        assert_eq!(
+            load_last_selection_from(true, &path),
+            Some((10.0, 20.0, 30.0, 40.0))
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

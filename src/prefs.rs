@@ -37,6 +37,7 @@ pub struct Prefs {
     pub width: Option<f32>,
     pub recent: Vec<egui::Color32>,
     pub keys: crate::keys::Bindings,
+    pub forget_selection: bool,
 }
 
 pub fn push_recent(
@@ -90,6 +91,7 @@ pub fn parse(text: &str) -> Prefs {
             }
             "color" => prefs.color = parse_color(value),
             "keys" => prefs.keys = crate::keys::Bindings::from_pref(value),
+            "forget-selection" => prefs.forget_selection = value == "true",
             "width" => {
                 prefs.width = value
                     .parse::<f32>()
@@ -134,6 +136,9 @@ pub fn render(prefs: &Prefs) -> String {
     let keys = prefs.keys.to_pref();
     if !keys.is_empty() {
         out += &format!("keys = {keys}\n");
+    }
+    if prefs.forget_selection {
+        out += "forget-selection = true\n";
     }
     out
 }
@@ -183,6 +188,7 @@ mod tests {
             width: Some(7.0),
             recent: vec![Color32::from_rgb(1, 2, 3), Color32::from_rgb(250, 100, 0)],
             keys: crate::keys::Bindings::from_pref("pen:Q save:Ctrl+K"),
+            forget_selection: true,
         };
         assert_eq!(parse(&render(&prefs)), prefs);
     }
@@ -253,6 +259,20 @@ mod tests {
         assert!(text.contains("hidden = pixelate"), "{text}");
         assert!(text.contains("color = #FF00AB"), "{text}");
         assert!(text.contains("width = 4"), "{text}");
+    }
+
+    #[test]
+    fn the_last_selection_is_remembered_unless_turned_off() {
+        assert!(!Prefs::default().forget_selection);
+        assert!(!render(&Prefs::default()).contains("forget-selection"));
+        let off = Prefs {
+            forget_selection: true,
+            ..Prefs::default()
+        };
+        assert!(render(&off).contains("forget-selection = true\n"));
+        assert!(parse("forget-selection = true\n").forget_selection);
+        assert!(!parse("forget-selection = false\n").forget_selection);
+        assert!(!parse("forget-selection = maybe\n").forget_selection);
     }
 
     #[test]

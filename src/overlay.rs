@@ -230,6 +230,7 @@ struct OverlayApp {
     hidden_buttons: Vec<crate::prefs::Button>,
     recent: Vec<egui::Color32>,
     bindings: crate::keys::Bindings,
+    forget_selection: bool,
     zoom: f32,
     pan_drag: bool,
     pan_start: (egui::Vec2, egui::Vec2, egui::Pos2),
@@ -288,6 +289,7 @@ impl OverlayApp {
             hidden_buttons: prefs.hidden_buttons,
             recent: prefs.recent,
             bindings: prefs.keys,
+            forget_selection: prefs.forget_selection,
             zoom: 1.0,
             pan_drag: false,
             pan_start: (egui::Vec2::ZERO, egui::Vec2::ZERO, egui::Pos2::ZERO),
@@ -1248,10 +1250,13 @@ impl OverlayApp {
 
     fn restore_selection(&mut self, fw: f32, fh: f32) {
         if self.selection.is_none() && !self.forwarded {
-            self.selection = crate::export::load_last_selection().and_then(|(x, y, w, h)| {
-                let r = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h));
-                (r.min.x >= 0.0 && r.min.y >= 0.0 && r.max.x <= fw && r.max.y <= fh).then_some(r)
-            });
+            self.selection = crate::export::load_last_selection(self.forget_selection).and_then(
+                |(x, y, w, h)| {
+                    let r = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h));
+                    (r.min.x >= 0.0 && r.min.y >= 0.0 && r.max.x <= fw && r.max.y <= fh)
+                        .then_some(r)
+                },
+            );
         }
     }
 
@@ -1611,6 +1616,8 @@ impl OverlayApp {
         let mut scroll_acc = self.scroll_acc;
         let mut hidden = self.hidden.clone();
         let mut hidden_buttons = self.hidden_buttons.clone();
+        let mut forget_selection = self.forget_selection;
+        let selection_blocked = crate::export::selection_memory_blocked();
         let zoom = self.zoom;
         let frame_dims = self.frame_dims().unwrap_or((u32::MAX, u32::MAX));
         let mut bindings = self.bindings.clone();
@@ -2749,6 +2756,7 @@ impl OverlayApp {
                                         &mut bindings,
                                         &mut rebinding,
                                         &mut rebind_note,
+                                        (!selection_blocked).then_some(&mut forget_selection),
                                     );
                                 });
                             });
@@ -2808,6 +2816,7 @@ impl OverlayApp {
             rebind_note = None;
         }
         self.bindings = bindings;
+        self.forget_selection = forget_selection;
         self.rebinding = rebinding;
         self.rebind_note = rebind_note;
         self.show_settings = show_settings;
@@ -3340,12 +3349,13 @@ impl OverlayApp {
                 hidden_buttons: self.hidden_buttons.clone(),
                 recent: self.recent.clone(),
                 keys: self.bindings.clone(),
+                forget_selection: self.forget_selection,
             });
-        }
-        if let Some(sel) = self.selection {
-            if sel.width() > 1.0 && sel.height() > 1.0 {
-                crate::export::save_last_selection(sel.min.x, sel.min.y, sel.width(), sel.height());
-            }
+            let selection = self
+                .selection
+                .filter(|s| s.width() > 1.0 && s.height() > 1.0)
+                .map(|s| (s.min.x, s.min.y, s.width(), s.height()));
+            crate::export::store_last_selection(self.forget_selection, selection);
         }
         if self.serve {
             self.end_session(SessionEnd::Closed);
@@ -3365,6 +3375,7 @@ impl OverlayApp {
         self.hidden_buttons = prefs.hidden_buttons;
         self.recent = prefs.recent;
         self.bindings = prefs.keys;
+        self.forget_selection = prefs.forget_selection;
     }
 
     fn wait_colour_copy(&mut self) {
@@ -4559,6 +4570,7 @@ fn settings_panel(
     bindings: &mut crate::keys::Bindings,
     rebinding: &mut Option<crate::keys::Command>,
     note: &mut Option<RebindNote>,
+    forget_selection: Option<&mut bool>,
 ) {
     use crate::keys::Command;
     use crate::scene::Tool;
@@ -4616,6 +4628,37 @@ fn settings_panel(
                 hidden_buttons.push(b);
             }
         }
+    }
+    header(ui, "Selection");
+    let mut remember = forget_selection.as_deref().is_some_and(|forget| !*forget);
+    let changed = ui
+        .add_enabled_ui(forget_selection.is_some(), |ui| {
+            ui.horizontal(|ui| {
+                settings_cell(ui, SETTINGS_ICON_W, |ui| {
+                    ui.label(egui::RichText::new(p::SELECTION).size(16.0));
+                });
+                settings_cell(
+                    ui,
+                    SETTINGS_LABEL_W + SETTINGS_KEY_W + ui.spacing().item_spacing.x,
+                    |ui| {
+                        ui.add(egui::Label::new("Remember the last selection").truncate());
+                    },
+                );
+                settings_cell(ui, SETTINGS_TOGGLE_W, |ui| {
+                    toggle(
+                        ui,
+                        &mut remember,
+                        egui::Id::new("rayshot-remember-selection"),
+                    )
+                    .on_disabled_hover_text("Turned off by RAYSHOT_NO_REMEMBER_SELECTION")
+                    .changed()
+                })
+            })
+            .inner
+        })
+        .inner;
+    if changed && let Some(forget) = forget_selection {
+        *forget = !remember;
     }
     ui.add_space(4.0);
     let open_id = egui::Id::new(SETTINGS_ZOOM_OPEN);
@@ -5192,6 +5235,88 @@ mod tests {
     }
 
     #[test]
+    fn the_remember_toggle_switches_the_selection_memory() {
+        let ctx = egui::Context::default();
+        let mut bindings = crate::keys::Bindings::defaults();
+        let mut forget = false;
+        let mut frame = |forget: &mut bool, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                super::settings_panel(
+                    ui,
+                    &mut Vec::new(),
+                    &mut Vec::new(),
+                    &mut bindings,
+                    &mut None,
+                    &mut None,
+                    Some(&mut *forget),
+                );
+            });
+            let (mut tracks, mut knobs) = (Vec::new(), Vec::new());
+            for clipped in &out.shapes {
+                toggle_parts(&clipped.shape, &mut tracks, &mut knobs);
+            }
+            tracks
+        };
+        let mut click = |forget: &mut bool| {
+            let at = frame(forget, Vec::new()).last().unwrap().center();
+            frame(forget, vec![egui::Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                frame(
+                    forget,
+                    vec![egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+        click(&mut forget);
+        assert!(forget, "the first click turns the memory off");
+        click(&mut forget);
+        assert!(!forget, "the second click turns it back on");
+    }
+
+    #[test]
+    fn a_blocked_remember_toggle_shows_off() {
+        let ctx = egui::Context::default();
+        let mut bindings = crate::keys::Bindings::defaults();
+        let mut knob = |mut forget: Option<&mut bool>| {
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                super::settings_panel(
+                    ui,
+                    &mut Vec::new(),
+                    &mut Vec::new(),
+                    &mut bindings,
+                    &mut None,
+                    &mut None,
+                    forget.as_deref_mut(),
+                );
+            });
+            let (mut tracks, mut knobs) = (Vec::new(), Vec::new());
+            for clipped in &out.shapes {
+                toggle_parts(&clipped.shape, &mut tracks, &mut knobs);
+            }
+            let track = *tracks.last().unwrap();
+            let knob = *knobs.last().unwrap();
+            (knob - (track.right() - 9.0)).abs() < 0.5
+        };
+        for _ in 0..30 {
+            knob(Some(&mut false));
+        }
+        assert!(knob(Some(&mut false)), "remembering shows on");
+        for _ in 0..30 {
+            knob(None);
+        }
+        assert!(!knob(None), "blocked by the env switch shows off");
+    }
+
+    #[test]
     fn toggles_do_not_replay_their_animation_when_a_note_appears() {
         use crate::keys::{Bindings, Chord, Command};
         use crate::scene::Tool;
@@ -5210,6 +5335,7 @@ mod tests {
                     bindings,
                     &mut rebinding,
                     note,
+                    Some(&mut false),
                 );
             });
             let (mut tracks, mut knobs) = (Vec::new(), Vec::new());
@@ -5382,6 +5508,7 @@ mod tests {
                             &mut bindings,
                             &mut rebinding,
                             &mut note,
+                            Some(&mut false),
                         );
                     });
                 });
@@ -5407,6 +5534,7 @@ mod tests {
                     &mut bindings,
                     &mut rebinding,
                     &mut note,
+                    Some(&mut false),
                 );
             });
             lefts = Vec::new();
@@ -5414,7 +5542,7 @@ mod tests {
                 toggle_lefts(&clipped.shape, &mut lefts);
             }
         }
-        let rows = crate::scene::Tool::ALL.len() + crate::prefs::Button::ALL.len();
+        let rows = crate::scene::Tool::ALL.len() + crate::prefs::Button::ALL.len() + 1;
         assert_eq!(lefts.len(), rows, "one toggle per row");
         let first = lefts[0];
         assert!(
@@ -5443,6 +5571,7 @@ mod tests {
                     bindings,
                     rebinding,
                     note,
+                    Some(&mut false),
                 );
                 size = ui.min_rect().size();
             });
@@ -5512,6 +5641,7 @@ mod tests {
                     &mut bindings,
                     &mut rebinding,
                     &mut note,
+                    Some(&mut false),
                 );
                 content = ui.min_rect();
             });
