@@ -98,8 +98,9 @@ The gear on the toolbar picks which tools and buttons are shown; hidden ones
 keep their keys. Click a key there and press a new one, or turn the mouse wheel
 while holding `Ctrl`, `Shift` or `Alt`; if another command already has it, you
 can swap the two. The wheel on its own stays the line width, and `Esc`, `Enter`,
-`1`–`9`, `Delete`, the arrows, undo, redo and `Ctrl+D` stay fixed. Colour,
-width, keys and that choice are remembered.
+`1`–`9`, `Delete`, the arrows, undo, redo and `Ctrl+D` stay fixed. The same
+panel can stop rayshot from bringing back the last selection. Colour, width,
+keys and these choices are remembered.
 
 **Where files go.** Copying keeps a temporary copy in `$XDG_RUNTIME_DIR/rayshot/`
 (in RAM, pruned after a day). Saving writes `rayshot-DD-MM-YYYY-HH-MM-SS.png`
